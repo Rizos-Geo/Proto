@@ -100,7 +100,7 @@ generate_prach_control_parameters(const data_flow_cplane_scheduling_prach_contex
   msg_params.compr_params = comp;
   msg_params.scs          = cplane_convert_scs(context.prach_scs);
   msg_params.time_offset  = context.time_offset;
-  msg_params.cpLength     = 0;
+  msg_params.cpLength     = context.cp_length;
   // TODO: see if this parameter needs to be derived from the PRACH context.
   msg_params.fft_size = cplane_fft_size::fft_4096;
 

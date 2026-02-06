@@ -51,3 +51,24 @@ If there are no timing issues, if the UE can detect the network but is unable to
 1. if you are using any hardware accelerators (e.g., ACC100) at the DU, consider raising the number of LDPC decoding iterations.
 
 
+## RIZOS FIXES
+
+TO RUN WE NEED TO HAVE 2 DIFFERENT NETWORK interfaces in the same nic. since we are using same host 
+so we create 2 net inter
+```
+sudo ip link add macv-du link enp132s0 type macvlan mode bridge
+sudo ip link add macv-ru link enp132s0 type macvlan mode bridge
+sudo ip link set macv-du address 50:7c:6f:45:f3:06
+sudo ip link set macv-ru address 50:7c:6f:45:f3:07
+sudo ip link set macv-du up
+sudo ip link set macv-ru up
+```
+
+and for ru  netwrok inter is macv-ru
+and for du macv-du 
+
+## Also commands to run
+### FOR
+sudo taskset -c 12-23 ./ru_emulator   -c /home/george-r/Desktop/ProtO-RU/proto-ru/conf-files/protoru-srsRAN-B210-FDD-n3-10MHz-1x1-15kHz.yml
+
+sudo taskset -c 0-11 /home/george-r/Desktop/srsRAN-50MHZ/srsRAN_Project/build/apps/gnb/gnb   -c /home/george-r/Desktop/srsRAN-50MHZ/srsRAN_Project/configs/gnb-srsRAN-B210-FDD-n3-10MHz-1x1-15khz.yml

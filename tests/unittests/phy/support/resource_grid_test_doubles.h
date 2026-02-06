@@ -155,6 +155,15 @@ public:
     return data.get_view({l, port});
   }
 
+  void clear_empty(unsigned port) override
+  {
+    for (unsigned l = 0; l != max_symb; ++l) {
+      for (unsigned k = 0; k != max_prb * NRE; ++k) {
+        data[{k, l, port}] = cbf16_t();
+      }
+    }
+  }
+
   /// \brief Asserts that the mapped resource elements match with a list of expected entries.
   ///
   /// This method asserts that mapped resource elements using the put() methods match a list of expected entries

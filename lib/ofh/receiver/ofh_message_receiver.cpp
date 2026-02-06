@@ -19,7 +19,7 @@
  * and at http://www.gnu.org/licenses/.
  *
  */
-
+#include "iostream"
 #include "ofh_message_receiver.h"
 #include "ofh_rx_window_checker.h"
 #include "srsran/instrumentation/traces/ofh_traces.h"
@@ -85,14 +85,18 @@ void message_receiver_impl::process_new_frame(ether::unique_rx_buffer buffer)
   // Verify the sequence identifier.
   const ecpri::iq_data_parameters& ecpri_iq_params = std::get<ecpri::iq_data_parameters>(ecpri_params.type_params);
   unsigned                         eaxc            = ecpri_iq_params.pc_id;
-  int nof_skipped_seq_id = seq_id_checker->update_and_compare_seq_id(eaxc, (ecpri_iq_params.seq_id >> 8));
+  unsigned recv_seq_id = (ecpri_iq_params.seq_id >> 8) & 0xff;
+  int      nof_skipped_seq_id = seq_id_checker->update_and_compare_seq_id(eaxc, recv_seq_id);
   // Drop the message when it is from the past.
   if (nof_skipped_seq_id < 0) {
+    printf("lalalaalalal");
     logger.info("Sector#{}: dropped received Open Fronthaul User-Plane packet for eAxC value '{}' as sequence "
-                "identifier field is "
-                "from the past",
+                "identifier field is from the past (seq_id={}, expected_seq_id={}, diff={})",
                 sector_id,
-                eaxc);
+                eaxc,
+                recv_seq_id,
+                static_cast<int>(recv_seq_id) - nof_skipped_seq_id,
+                nof_skipped_seq_id);
     return;
   }
   if (nof_skipped_seq_id > 0) {

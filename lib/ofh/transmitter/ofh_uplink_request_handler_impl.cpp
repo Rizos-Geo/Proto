@@ -158,8 +158,18 @@ void uplink_request_handler_impl::handle_prach_occasion(const prach_buffer_conte
   if (is_short_preamble(context.format)) {
     preamble_info.cp_length += phy_time_unit::from_units_of_kappa(16);
   }
-  unsigned cp_length = preamble_info.cp_length.to_samples(ref_srate_Hz);
-  unsigned K         = (1000 * scs_to_khz(context.pusch_scs)) / ra_scs_to_Hz(preamble_info.scs);
+  unsigned cp_length_samples = preamble_info.cp_length.to_samples(ref_srate_Hz);
+  unsigned K                 = (1000 * scs_to_khz(context.pusch_scs)) / ra_scs_to_Hz(preamble_info.scs);
+
+  subcarrier_spacing timing_scs =
+      is_long_preamble(context.format) ? subcarrier_spacing::kHz15 : context.pusch_scs;
+  unsigned symbol_duration_samples = phy_time_unit::from_units_of_kappa((144U + 2048U) >>
+                                                                        to_numerology_value(timing_scs))
+                                         .to_samples(ref_srate_Hz);
+  unsigned symbol_start_offset = context.start_symbol * symbol_duration_samples;
+  unsigned time_offset_samples =
+      is_long_preamble(context.format) ? symbol_start_offset : (symbol_start_offset + cp_length_samples);
+  unsigned cp_length_for_cplane = is_long_preamble(context.format) ? cp_length_samples : 0U;
 
   data_flow_cplane_scheduling_prach_context cp_prach_context;
   cp_prach_context.slot            = context.slot;
@@ -168,7 +178,8 @@ void uplink_request_handler_impl::handle_prach_occasion(const prach_buffer_conte
   cp_prach_context.prach_scs       = preamble_info.scs;
   cp_prach_context.scs             = context.pusch_scs;
   cp_prach_context.prach_nof_rb    = freq_mapping_info.nof_rb_ra * K;
-  cp_prach_context.time_offset     = cp_length;
+  cp_prach_context.time_offset     = time_offset_samples;
+  cp_prach_context.cp_length       = cp_length_for_cplane;
   cp_prach_context.prach_start_re  = context.rb_offset * K * NOF_SUBCARRIERS_PER_RB;
 
   // Determine Open Fronthaul filter index.

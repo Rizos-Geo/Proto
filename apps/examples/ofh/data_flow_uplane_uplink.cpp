@@ -4,9 +4,11 @@
 #include "srsran/phy/support/resource_grid_reader.h"
 #include "srsran/phy/support/shared_resource_grid.h"
 #include "srsran/ofh/compression/compression_properties.h"
+#include "srsran/ran/prach/prach_frequency_mapping.h"
 #include "srsran/ran/resource_block.h"
 #include "srsran/srsvec/conversion.h"
 #include "helpers.h"
+#include <algorithm>
 #include <thread>
 
 using namespace srsran;
@@ -19,13 +21,13 @@ static uplane_message_params generate_ul_ofh_user_parameters(slot_point         
                                                              unsigned                     nof_prb,
                                                              const ru_compression_params& comp,
                                                              uint16_t                     section_id,
-                                                             bool                         is_prach = false)
+                                                             filter_index_type            filter_index =
+                                                                 filter_index_type::standard_channel_filter)
 {
   uplane_message_params params;
   params.direction                     = data_direction::uplink;
   params.slot                          = slot;
-  if(!is_prach) params.filter_index                  = srsran::ofh::filter_index_type::standard_channel_filter;
-  else params.filter_index = srsran::ofh::filter_index_type::ul_prach_preamble_short;
+  params.filter_index                  = filter_index;
   params.start_prb                     = start_prb;
   params.nof_prb                       = nof_prb;
   params.symbol_id                     = symbol_id;
@@ -137,8 +139,21 @@ void data_flow_uplane_uplink_data_impl::enqueue_section_type_1_message_symbol_bu
       iq_data = reader.get_view(context.port, symbol_id);
     } else {
       span<cbf16_t> temp_iq_data(temp_buffer.data(), ru_nof_prbs * NOF_SUBCARRIERS_PER_RB);
-      reader.get(temp_iq_data.first(reader.get_nof_subc()), context.port, symbol_id, 0);
-      iq_data = temp_iq_data;
+      unsigned      reader_nof_subc = reader.get_nof_subc();
+      if (reader_nof_subc > temp_iq_data.size()) {
+        logger.warning(
+            "Sector#{}: dropped UL symbol data due to grid size mismatch (grid_subc={}, ru_subc={}), slot '{}', "
+            "symbol '{}', port '{}'",
+            sector_id,
+            reader_nof_subc,
+            temp_iq_data.size(),
+            context.slot,
+            symbol_id,
+            context.port);
+        return;
+      }
+      reader.get(temp_iq_data.first(reader_nof_subc), context.port, symbol_id, 0);
+      iq_data = temp_iq_data.first(reader_nof_subc);
     }
 
     // Split the data into multiple messages when it does not fit into a single one.
@@ -183,6 +198,29 @@ void  data_flow_uplane_uplink_data_impl::
       enqueue_prach_message_symbol_burst(const data_flow_uplane_prach_context& context,
                                          const prach_buffer&                   buffer)
 {
+  prach_subcarrier_spacing prach_scs = prach_subcarrier_spacing::invalid;
+  switch (context.filter_index) {
+    case filter_index_type::ul_prach_preamble_1p25khz:
+      prach_scs = prach_subcarrier_spacing::kHz1_25;
+      break;
+    case filter_index_type::ul_prach_preamble_5kHz:
+      prach_scs = prach_subcarrier_spacing::kHz5;
+      break;
+    case filter_index_type::ul_prach_preamble_short_15kHz:
+      prach_scs = prach_subcarrier_spacing::kHz15;
+      break;
+    case filter_index_type::ul_prach_preamble_short_30kHz:
+      prach_scs = prach_subcarrier_spacing::kHz30;
+      break;
+    case filter_index_type::ul_prach_preamble_short:
+    default:
+      prach_scs = to_ra_subcarrier_spacing(context.slot.numerology());
+      break;
+  }
+  prach_frequency_mapping_information freq_info =
+      prach_frequency_mapping_get(prach_scs, to_subcarrier_spacing(context.slot.numerology()));
+  unsigned k_bar = freq_info.k_bar;
+
   unsigned start_symbol = context.start_symbol;
   unsigned nof_symbols  = context.nof_symbols;
   unsigned symbol_count = 0;
@@ -190,13 +228,11 @@ void  data_flow_uplane_uplink_data_impl::
     unsigned symbol_id = start_symbol + symbol_count;
 
     trace_point  pool_access_tp = ofh_tracer.now();
-    span<const cbf16_t> iq_data = buffer.get_symbol(0, 0, 0, symbol_id);
-    /// Pad the IQ data size to be multiple of 'prb_size' bytes for compression.
-    std::array<cbf16_t,  12 * NOF_SUBCARRIERS_PER_RB> temp_buffer;
-    temp_buffer.fill(cbf16_t(0,0));
-    unsigned i = 0;
-    for(;i<iq_data.size(); i++){
-      temp_buffer[i+2] = iq_data[i];
+    span<const cbf16_t> iq_data = buffer.get_symbol(0, 0, 0, symbol_count);
+    /// Pad the IQ data size to fit PRB boundaries and frequency mapping offset.
+    std::vector<cbf16_t> temp_buffer(context.nof_prb * NOF_SUBCARRIERS_PER_RB, cbf16_t(0, 0));
+    for (unsigned i = 0, e = std::min<size_t>(iq_data.size(), temp_buffer.size() - k_bar); i != e; ++i) {
+      temp_buffer[i + k_bar] = iq_data[i];
     }
     span<const cbf16_t> iq_data_padded(temp_buffer.data(), temp_buffer.size());
     
@@ -216,7 +252,10 @@ void  data_flow_uplane_uplink_data_impl::
     span<uint8_t>        data         = frame_buffer.data();
     const uplane_message_params& up_params =
           generate_ul_ofh_user_parameters(context.slot, symbol_id, context.prb_start, 
-                                          context.nof_prb, compr_params, context.section_id, true);
+                                          context.nof_prb,
+                                          compr_params,
+                                          context.section_id,
+                                          context.filter_index);
 
     unsigned used_size = enqueue_section_type_1_message_symbol(
         iq_data_padded,
@@ -232,6 +271,14 @@ unsigned data_flow_uplane_uplink_data_impl::enqueue_section_type_1_message_symbo
                                                                                     unsigned                     eaxc,
                                                                                     span<uint8_t>                buffer)
 {
+  if (params.nof_prb == 0) {
+    logger.warning("Sector#{}: dropping U-Plane message with no PRBs. slot='{}' symbol_id='{}' eaxc='{}'",
+                   sector_id,
+                   params.slot,
+                   params.symbol_id,
+                   eaxc);
+    return 0;
+  }
   // if(params.slot.sfn()==21 && params.slot.slot_index()==19 && params.symbol_id==1 && 
   //   params.filter_index==srsran::ofh::filter_index_type::standard_channel_filter){
   //   print_iq_samples(iq_symbol_data, file_count++);
@@ -241,6 +288,23 @@ unsigned data_flow_uplane_uplink_data_impl::enqueue_section_type_1_message_symbo
   units::bytes  ecpri_hdr_size    = ecpri_builder->get_header_size(ecpri::message_type::iq_data);
   units::bytes  offset            = ether_header_size + ecpri_hdr_size;
   span<uint8_t> ofh_buffer        = span<uint8_t>(buffer).last(buffer.size() - offset.value());
+  units::bytes  up_header_size    = up_builder->get_header_size(compr_params);
+  units::bytes  prb_size          = get_compressed_prb_size(compr_params);
+  units::bytes  required_payload  = up_header_size + (prb_size * params.nof_prb);
+  if (required_payload.value() > ofh_buffer.size()) {
+    logger.warning("Sector#{}: dropping U-Plane message (payload too large). slot='{}' symbol_id='{}' eaxc='{}' "
+                   "prb='{}:{}' iq_samples={} ofh_buf={} required_payload={}",
+                   sector_id,
+                   params.slot,
+                   params.symbol_id,
+                   eaxc,
+                   params.start_prb,
+                   params.nof_prb,
+                   iq_symbol_data.size(),
+                   ofh_buffer.size(),
+                   required_payload.value());
+    return 0;
+  }
   unsigned      bytes_written     = up_builder->build_message(ofh_buffer, iq_symbol_data, params);
   // if(params.slot.sfn()==21 && params.slot.slot_index()==19 && params.symbol_id==1 && 
   //   params.filter_index==srsran::ofh::filter_index_type::ul_prach_preamble_short){
@@ -248,6 +312,22 @@ unsigned data_flow_uplane_uplink_data_impl::enqueue_section_type_1_message_symbo
   // }
 
   // Add eCPRI header. Create a subspan with the payload that skips the Ethernet header.
+  if (ether_header_size.value() + ecpri_hdr_size.value() + bytes_written > buffer.size()) {
+    logger.warning("Sector#{}: dropping U-Plane message (buffer too small). slot='{}' symbol_id='{}' eaxc='{}' "
+                   "prb='{}:{}' iq_samples={} buf={} hdr={} ecpri={} payload={}",
+                   sector_id,
+                   params.slot,
+                   params.symbol_id,
+                   eaxc,
+                   params.start_prb,
+                   params.nof_prb,
+                   iq_symbol_data.size(),
+                   buffer.size(),
+                   ether_header_size.value(),
+                   ecpri_hdr_size.value(),
+                   bytes_written);
+    return 0;
+  }
   span<uint8_t> ecpri_buffer =
       span<uint8_t>(buffer).subspan(ether_header_size.value(), ecpri_hdr_size.value() + bytes_written);
   ecpri_builder->build_data_packet(ecpri_buffer, generate_ecpri_data_parameters(up_seq_gen.generate(eaxc), eaxc));
@@ -259,7 +339,7 @@ unsigned data_flow_uplane_uplink_data_impl::enqueue_section_type_1_message_symbo
   span<uint8_t> eth_buffer = span<uint8_t>(buffer).first(ether_header_size.value() + bytes_written);
   eth_builder->build_frame(eth_buffer);
 
-  logger.debug("Sector#{}: packing a uplink User-Plane message for slot '{}' and eAxC '{}', symbol_id '{}', PRB "
+  logger.debug("Sector#{}: packing a uplink User-Plane message for slot lalalla'{}' and eAxC '{}', symbol_id '{}', PRB "
                "range '{}:{}', size '{}' bytes",
                sector_id,
                params.slot,

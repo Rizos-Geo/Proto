@@ -57,6 +57,7 @@ private:
     context.slot                       = prach_context.radio_hdr.slot;
     context.start_symbol               = prach_context.radio_hdr.start_symbol;
     context.nof_symbols                = prach_context.nof_symbols;
+    context.filter_index               = prach_context.radio_hdr.filter_index;
     context.sector                     = sector;
     context.prb_start                  = prach_context.prb_start;
     context.nof_prb                    = prach_context.nof_prb;

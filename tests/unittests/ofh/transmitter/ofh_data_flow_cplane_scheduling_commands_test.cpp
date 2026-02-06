@@ -312,7 +312,8 @@ TEST_F(data_flow_cplane_scheduling_commands_impl_fixture,
                                                        srsran::prach_subcarrier_spacing::kHz1_25,
                                                        0,
                                                        72,
-                                                       3};
+                                                       3,
+                                                       0};
 
   data_flow.enqueue_section_type_3_prach_message(context);
 
@@ -349,7 +350,8 @@ TEST_F(data_flow_cplane_scheduling_commands_impl_fixture, calling_enqueue_sectio
                                                        srsran::prach_subcarrier_spacing::kHz1_25,
                                                        0,
                                                        72,
-                                                       3};
+                                                       3,
+                                                       0};
 
   data_flow.enqueue_section_type_3_prach_message(context);
 
@@ -404,7 +406,8 @@ TEST_F(data_flow_cplane_scheduling_commands_impl_fixture,
                                                        srsran::prach_subcarrier_spacing::kHz1_25,
                                                        0,
                                                        72,
-                                                       3};
+                                                       3,
+                                                       0};
 
   data_flow.enqueue_section_type_3_prach_message(context);
 

@@ -16,6 +16,7 @@
  #include "srsran/srslog/logger.h"
  #include <memory>
  #include <string>
+ #include <iostream>
  
  namespace srsran {
  
@@ -113,18 +114,24 @@
   return rg_pool;
  }
 
- inline  std::unique_ptr<prach_buffer_pool>  
- create_prach_pool(const upper_phy_fake::configuration& config)
+ inline std::unique_ptr<prach_buffer_pool>
+ create_prach_pool(const upper_phy_fake::configuration& config, bool use_long_preamble)
  {
   std::vector<std::unique_ptr<prach_buffer>> prach_mem;
   prach_mem.reserve(config.nof_prach_buffer);
 
   for (unsigned i = 0, e = config.nof_prach_buffer; i != e; ++i) {
     std::unique_ptr<prach_buffer> buffer;
-    ///TODO: make the parameters configurable
-    // buffer = create_prach_buffer_short(
-    //     config.nof_rx_ports, config.max_nof_td_prach_occasions, config.max_nof_fd_prach_occasions);
-    buffer = create_prach_buffer_short(config.max_nof_ports, 1, 1);
+    /// TODO: make the parameters configurable.
+    /// Use long PRACH buffer to support long preamble formats (LRA=839).
+    if (use_long_preamble) {
+      buffer = create_prach_buffer_long(config.max_nof_ports, 1);
+      std::cout << "Using long PRACH buffer for PRACH processing." << std::endl;
+    } else {
+      /// Use short PRACH buffer to support short preamble formats (LRA=129).
+      std::cout << "Using short PRACH buffer for PRACH processing." << std::endl;
+      buffer = create_prach_buffer_short(config.max_nof_ports, 1, 1);
+    }
     report_fatal_error_if_not(buffer, "Invalid PRACH buffer.");
     prach_mem.push_back(std::move(buffer));
   }

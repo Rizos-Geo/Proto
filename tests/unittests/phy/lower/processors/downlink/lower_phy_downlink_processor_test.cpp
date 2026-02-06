@@ -331,7 +331,7 @@ TEST_P(LowerPhyDownlinkProcessorFixture, Flow)
           amplitude_control_spy->clear();
 
           // Process baseband.
-          baseband_gateway_transmitter_metadata md = dl_proc_baseband.process(buffer.get_writer(), timestamp);
+          baseband_gateway_transmitter_metadata md = dl_proc_baseband.process(buffer.get_writer(), timestamp, 0);
 
           // Assert buffer metadata.
           ASSERT_FALSE(md.is_empty);
@@ -434,10 +434,11 @@ TEST_P(LowerPhyDownlinkProcessorFixture, FlowUnalignedBuffer)
           baseband_gateway_buffer_writer_view buffer_view_2(writer, chunk_size, chunk_size);
           baseband_gateway_buffer_writer_view buffer_view_3(writer, 2 * chunk_size, symbols_size - 2 * chunk_size);
 
-          baseband_gateway_transmitter_metadata md_1 = dl_proc_baseband.process(buffer_view_1, timestamp);
-          baseband_gateway_transmitter_metadata md_2 = dl_proc_baseband.process(buffer_view_2, timestamp + chunk_size);
+          baseband_gateway_transmitter_metadata md_1 = dl_proc_baseband.process(buffer_view_1, timestamp, 0);
+          baseband_gateway_transmitter_metadata md_2 =
+              dl_proc_baseband.process(buffer_view_2, timestamp + chunk_size, 0);
           baseband_gateway_transmitter_metadata md_3 =
-              dl_proc_baseband.process(buffer_view_3, timestamp + 2 * chunk_size);
+              dl_proc_baseband.process(buffer_view_3, timestamp + 2 * chunk_size, 0);
 
           // Assert buffer metadata.
           ASSERT_FALSE(md_1.is_empty);
@@ -565,7 +566,7 @@ TEST_P(LowerPhyDownlinkProcessorFixture, FlowLargeBuffer)
         amplitude_control_spy->clear();
 
         // Process slot in one go.
-        baseband_gateway_transmitter_metadata md = dl_proc_baseband.process(buffer.get_writer(), timestamp);
+        baseband_gateway_transmitter_metadata md = dl_proc_baseband.process(buffer.get_writer(), timestamp, 0);
 
         // Assert buffer metadata.
         ASSERT_FALSE(md.is_empty);
@@ -659,11 +660,11 @@ TEST_P(LowerPhyDownlinkProcessorFixture, DiscontinuousProcessing)
 
   // Process only a portion of symbol 0, forcing utilization of the temporary buffer.
   baseband_gateway_transmitter_metadata md_1 =
-      dl_proc_baseband.process(buffer_symbol_0.get_writer(), timestamp_symbol_0);
+      dl_proc_baseband.process(buffer_symbol_0.get_writer(), timestamp_symbol_0, 0);
 
   // Process a portion of symbol 2, causing a timestamp jump.
   baseband_gateway_transmitter_metadata md_2 =
-      dl_proc_baseband.process(buffer_symbol_2.get_writer(), timestamp_symbol_2);
+      dl_proc_baseband.process(buffer_symbol_2.get_writer(), timestamp_symbol_2, 0);
 
   // Assert buffer metadata.
   ASSERT_FALSE(md_1.is_empty);
@@ -784,7 +785,8 @@ TEST_F(LowerPhyDownlinkProcessorMetadataFixture, DiscontinuousTransmitMetadata)
               (static_cast<int64_t>(slot_timestamp) + t_offset >= 0) ? slot_timestamp + t_offset : slot_timestamp;
 
           // Process baseband.
-          baseband_gateway_transmitter_metadata md = dl_proc_baseband.process(buffer.get_writer(), buffer_timestamp);
+          baseband_gateway_transmitter_metadata md =
+              dl_proc_baseband.process(buffer.get_writer(), buffer_timestamp, 0);
 
           if (processed_expected) {
             // The buffer should not be empty if the current slot is expected to be processed.

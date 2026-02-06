@@ -86,12 +86,12 @@ namespace srsran {
 
 /// Compare two mac addresses.
 inline bool compare_mac_addresses(const ether::mac_address& mac_src, const ether::mac_address& mac_dst){
-  unsigned i = 0;
-  bool flag = true;
-  for(;i< ether::ETH_ADDR_LEN; i++){
-    flag =  mac_src[i]==mac_dst[i];
+  for (unsigned i = 0; i < ether::ETH_ADDR_LEN; ++i) {
+    if (mac_src[i] != mac_dst[i]) {
+      return false;
+    }
   }
-  return flag;
+  return true;
 }
 
 /// Parses the string containing Ethernet MAC address.

@@ -66,10 +66,12 @@ public:
   struct entry_t {
     baseband_gateway_buffer_read_only buffer;
     baseband_gateway_timestamp        timestamp;
+    uint32_t                          offset;
   };
 
   baseband_gateway_transmitter_metadata process(baseband_gateway_buffer_writer& buffer,
-                                                baseband_gateway_timestamp      timestamp) override
+                                                baseband_gateway_timestamp      timestamp,
+                                                uint32_t                        offset) override
   {
     for (unsigned i_channel = 0, i_channel_end = buffer.get_nof_channels(); i_channel != i_channel_end; ++i_channel) {
       span<cf_t> samples = buffer.get_channel_buffer(i_channel);
@@ -79,6 +81,7 @@ public:
     entries.emplace_back();
     entry_t& entry  = entries.back();
     entry.timestamp = timestamp;
+    entry.offset    = offset;
     entry.buffer    = baseband_gateway_buffer_read_only(buffer);
 
     baseband_gateway_transmitter_metadata md;

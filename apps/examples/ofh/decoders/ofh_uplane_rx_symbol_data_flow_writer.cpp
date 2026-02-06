@@ -24,6 +24,7 @@
  #include "srsran/instrumentation/traces/ofh_traces.h"
  #include "srsran/ofh/serdes/ofh_uplane_message_decoder_properties.h"
  #include "srsran/adt/gps_clock.h"
+ #include <algorithm>
  
  using namespace srsran;
  using namespace ofh;
@@ -74,13 +75,47 @@
        nof_prbs_to_write = section.nof_prbs;
      }
  
-     trace_point write_rg_tp = ofh_tracer.now();
-     dl_context_repo->write_grid(
-         slot,
-         rg_port,
-         symbol,
-         section.start_prb * NOF_SUBCARRIERS_PER_RB,
-         span<const cbf16_t>(section.iq_samples).first(nof_prbs_to_write * NOF_SUBCARRIERS_PER_RB));
+    unsigned expected_samples = nof_prbs_to_write * NOF_SUBCARRIERS_PER_RB;
+    unsigned available_samples = section.iq_samples.size();
+    if (available_samples < expected_samples) {
+      unsigned prbs_from_samples = available_samples / NOF_SUBCARRIERS_PER_RB;
+      if (prbs_from_samples == 0) {
+        logger.warning(
+            "Sector#{}: dropped UL section with insufficient IQ samples (have {}, need {}), slot '{}', symbol '{}', "
+            "eAxC '{}', start_prb '{}', nof_prbs '{}'",
+            sector_id,
+            available_samples,
+            expected_samples,
+            slot,
+            symbol,
+            eaxc,
+            section.start_prb,
+            nof_prbs_to_write);
+        continue;
+      }
+      logger.warning(
+          "Sector#{}: truncating UL section IQ samples (have {}, need {}), slot '{}', symbol '{}', eAxC '{}', "
+          "start_prb '{}', nof_prbs '{}' -> '{}'",
+          sector_id,
+          available_samples,
+          expected_samples,
+          slot,
+          symbol,
+          eaxc,
+          section.start_prb,
+          nof_prbs_to_write,
+          prbs_from_samples);
+      nof_prbs_to_write = std::min(nof_prbs_to_write, prbs_from_samples);
+      expected_samples  = nof_prbs_to_write * NOF_SUBCARRIERS_PER_RB;
+    }
+
+    trace_point write_rg_tp = ofh_tracer.now();
+    dl_context_repo->write_grid(
+        slot,
+        rg_port,
+        symbol,
+        section.start_prb * NOF_SUBCARRIERS_PER_RB,
+        span<const cbf16_t>(section.iq_samples).first(expected_samples));
      // slot_point ofh_slot = gps_clock::get_ofh_slot_now();
     //  logger.warning("Written to repo for slot '{}', symbol '{}'\n", results.params.slot, results.params.symbol_id);
      ofh_tracer << trace_event("ofh_receiver_write_rg", write_rg_tp);

@@ -49,6 +49,7 @@
 #include "srsran/support/executors/task_worker.h"
 #include "srsran/ofh/compression/compression_params.h"
 #include "srsran/ofh/compression/compression_factory.h"
+#include "srsran/ran/prach/prach_format_type.h"
 #include "srsran/phy/lower/lower_phy_controller.h"
 #include "srsran/phy/adapters/phy_error_adapter.h"
 #include "srsran/phy/adapters/phy_metrics_adapter.h"
@@ -63,9 +64,11 @@
 #include "srsran/ofh/ethernet/dpdk/dpdk_ethernet_factories.h"
 #include "srsran/ofh/ofh_constants.h"
 #include "srsran/ofh/ofh_factories.h"
+#include "srsran/ofh/serdes/ofh_cplane_message_properties.h"
 #include "srsran/ofh/serdes/ofh_message_properties.h"
 #include "srsran/ofh/serdes/ofh_serdes_factories.h"
 #include "srsran/ran/cyclic_prefix.h"
+#include "srsran/ran/prach/prach_subcarrier_spacing.h"
 #include "srsran/ran/resource_block.h"
 #include "srsran/ran/slot_point.h"
 #include "srsran/srslog/logger.h"
@@ -122,6 +125,8 @@ struct ru_emulator_config {
   mac_address ru_mac;
   /// DU Ethernet MAC address.
   mac_address du_mac;
+  /// Promiscuous mode flag.
+  bool is_promiscuous_mode_enabled = false;
   /// VLAN tag.
   unsigned vlan_tag;
   /// Timing parameters.
@@ -188,6 +193,7 @@ struct rx_message_info {
   unsigned            nof_prbs;
   uint16_t            prb_start;
   subcarrier_spacing  scs;
+  prach_subcarrier_spacing prach_scs = prach_subcarrier_spacing::invalid;
   uint8_t             compr_header;
   uint8_t             seq_id;
   uint16_t            section_id;
@@ -283,12 +289,32 @@ uplink_data_flow_config generate_uplink_data_config(ru_emulator_config emu_cfg, 
 /// @param logger RU emulator logger.
 /// @param ru_mac RU emulator's MAC address.
 /// @return True if matches. False otherwise.
-static bool valid_mac_addr(span<const uint8_t> packet, srslog::basic_logger& logger, const mac_address& ru_mac){
+static std::string mac_to_string(const mac_address& mac)
+{
+  return fmt::format("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                     mac[0],
+                     mac[1],
+                     mac[2],
+                     mac[3],
+                     mac[4],
+                     mac[5]);
+}
+
+static bool valid_mac_addr(span<const uint8_t> packet,
+                           srslog::basic_logger& logger,
+                           const mac_address&    ru_mac,
+                           bool                  is_promiscuous)
+{
   mac_address mac{};
   std::memcpy(mac.data(), packet.data(), mac.size());
+  if (is_promiscuous) {
+    return true;
+  }
   // Drop packets that are not destinated to this RU.
   if (!compare_mac_addresses(mac, ru_mac)){
-    logger.debug("Dropping packet as it is not destinated to the RU");
+    logger.debug("Dropping packet as it is not destinated to the RU (dst={}, expected={})",
+                 mac_to_string(mac),
+                 mac_to_string(ru_mac));
     return false;
   }
 
@@ -391,8 +417,32 @@ static bool decode_rx_message(rx_message_info& message_info, span<const uint8_t>
       message_info.nof_prbs = packet[37];
       message_info.prb_start = ((uint16_t)packet[35]<<8 | (uint16_t)packet[36]) & 0x03ff;
       message_info.nof_symbols = packet[39] & 0xf;
-      // Peek subcarrier spacing.
-      message_info.scs = static_cast<subcarrier_spacing>(packet[30] & 0x0f);
+      // Peek PRACH subcarrier spacing (O-RAN C-Plane SCS field).
+      uint8_t scs_raw = packet[30] & 0x0f;
+      switch (static_cast<cplane_scs>(scs_raw)) {
+        case cplane_scs::kHz15:
+          message_info.prach_scs = prach_subcarrier_spacing::kHz15;
+          break;
+        case cplane_scs::kHz30:
+          message_info.prach_scs = prach_subcarrier_spacing::kHz30;
+          break;
+        case cplane_scs::kHz60:
+          message_info.prach_scs = prach_subcarrier_spacing::kHz60;
+          break;
+        case cplane_scs::kHz120:
+          message_info.prach_scs = prach_subcarrier_spacing::kHz120;
+          break;
+        case cplane_scs::kHz1_25:
+          message_info.prach_scs = prach_subcarrier_spacing::kHz1_25;
+          break;
+        case cplane_scs::kHz5:
+          message_info.prach_scs = prach_subcarrier_spacing::kHz5;
+          break;
+        default:
+          message_info.prach_scs = prach_subcarrier_spacing::invalid;
+          logger.warning("Packet is corrupt: unknown PRACH SCS value = {}", scs_raw);
+          return false;
+      }
       message_info.compr_header = packet[33];
       message_info.section_id = (uint16_t(packet[34])<<4) | (uint16_t(packet[35])>>4);
       // Peek frequency offset.
@@ -412,6 +462,31 @@ static bool decode_rx_message(rx_message_info& message_info, span<const uint8_t>
 
 namespace {
   using ::is_app_running;
+/// Maps PRACH subcarrier spacing and number of symbols to a preamble format.
+static prach_format_type guess_prach_format(prach_subcarrier_spacing scs, unsigned nof_symbols)
+{
+  if (scs == prach_subcarrier_spacing::kHz1_25) {
+    if (nof_symbols == 1) {
+    std::cout << "Received 1-symbol PRACH with 1.25 kHz SCS. Mapping it to format 0." << std::endl;
+      return prach_format_type::zero;
+    }
+    if (nof_symbols == 2) {
+      std::cout << "Received 2-symbol PRACH with 1.25 kHz SCS. Mapping it to format 1." << std::endl;
+      return prach_format_type::one;
+    }
+    if (nof_symbols == 4) {
+      std::cout << "Received 4-symbol PRACH with 1.25 kHz SCS. Mapping it to format 2." << std::endl;
+      return prach_format_type::two;
+    }
+  }
+  if (scs == prach_subcarrier_spacing::kHz5) {
+    std::cout << "Received no-symbol PRACH with 5 kHz SCS. Mapping it to format 3." << std::endl;
+    return prach_format_type::three;
+  }
+  // Fallback to short preamble B4 (12 symbols) when mapping is unknown.
+  std::cout << "Unknown PRACH format for SCS and number of symbols " << nof_symbols << ". Fallback to B4 format." << std::endl;
+  return prach_format_type::B4;
+}
 /// RU emulator receives OFH traffic and replies with UL packets to a DU.
 class ru_emulator : public frame_notifier
 {
@@ -437,8 +512,9 @@ class ru_emulator : public frame_notifier
   std::shared_ptr<prach_context_repository> prach_context_repo;
   /// Downlink resource grid pool.
   std::unique_ptr<resource_grid_pool> dl_rg_pool;
-  /// Uplink PRACH buffer pool.
-  std::unique_ptr<prach_buffer_pool> prach_pool;
+  /// Uplink PRACH buffer pools.
+  std::unique_ptr<prach_buffer_pool> prach_pool_short;
+  std::unique_ptr<prach_buffer_pool> prach_pool_long;
   /// Uplink ethernet frame pool.
   std::shared_ptr<ether::eth_frame_pool> ul_frame_pool;
 
@@ -496,7 +572,8 @@ public:
     prach_cp_repo(std::make_shared<uplink_cplane_context_repository>(cfg.repo_size)),
     prach_context_repo(std::make_shared<prach_context_repository>(cfg.repo_size)),
     dl_rg_pool(create_rg_pool(cfg.upper_fake_config, logger)),
-    prach_pool(create_prach_pool(cfg.upper_fake_config)),
+    // prach_pool_short(create_prach_pool(cfg.upper_fake_config, false)),
+    prach_pool_long(create_prach_pool(cfg.upper_fake_config, true)),
     ul_frame_pool(create_eth_frame_pool(cfg_.ul_data_flow_config, logger)),
     dl_cp_window_checker({cfg_.timing_params.sym_cp_dl_end, cfg_.timing_params.sym_cp_dl_start}),
     dl_up_window_checker({cfg_.timing_params.sym_up_dl_end, cfg_.timing_params.sym_up_dl_start}),
@@ -716,7 +793,7 @@ private:
     span<const uint8_t> payload = buffer.data();
 
     // Filtering out packets that are not destinated to this RU.
-    if(!valid_mac_addr(payload, logger, cfg.ru_mac)) {
+    if(!valid_mac_addr(payload, logger, cfg.ru_mac, cfg.is_promiscuous_mode_enabled)) {
       return;
     }
 
@@ -805,28 +882,47 @@ private:
       //   dump_hex(packet);
       // }
     }
-    else if(is_a_prach_message(message_info.filter_index)){
+    else if (is_a_prach_message(message_info.filter_index)) {
+      if (message_info.type != message_type::control_plane) {
+        return;
+      }
       // A new slot for uplink PRACH.
       slot_point slot = message_info.symbol_point.get_slot();
+      if (message_info.prach_scs == prach_subcarrier_spacing::invalid) {
+        logger.warning("Skipping PRACH packet with invalid SCS");
+        return;
+      }
       // Calculate the PRACH frequency start in RBs.
       double total_bw_Hz        
               = 1000 * scs_to_khz(cfg.scs) * cfg.upper_fake_config.max_nof_prb * NOF_SUBCARRIERS_PER_RB;
       double freq_offset_Hz     
-              = (ra_scs_to_Hz(to_ra_subcarrier_spacing(message_info.scs))/2) * static_cast<double>(message_info.freq_offset);
+              = (ra_scs_to_Hz(message_info.prach_scs)/2) * static_cast<double>(message_info.freq_offset);
       double offset_to_prach_Hz = total_bw_Hz/2 + freq_offset_Hz;
       int prach_start_re 
-              = static_cast<unsigned>(offset_to_prach_Hz / ra_scs_to_Hz(to_ra_subcarrier_spacing(message_info.scs)));
-      unsigned K = (1000 * scs_to_khz(cfg.scs)) / ra_scs_to_Hz(to_ra_subcarrier_spacing(message_info.scs));
-      // Construct an empty PRACH buffer.
-      prach_buffer& buffer = prach_pool->get_prach_buffer();
+              = static_cast<unsigned>(offset_to_prach_Hz / ra_scs_to_Hz(message_info.prach_scs));
+      unsigned K = (1000 * scs_to_khz(cfg.scs)) / ra_scs_to_Hz(message_info.prach_scs);
+      logger.debug("PRACH CP: slot={}, start_symbol={}, nof_symbols={}, scs={}, prach_scs={}, freq_offset={}, prach_start_re={}, K={}",
+                   slot,
+                   message_info.symbol_point.get_symbol_index(),
+                   message_info.nof_symbols,
+                   to_string(cfg.scs),
+                   to_string(message_info.prach_scs),
+                   message_info.freq_offset,
+                   prach_start_re,
+                   K);
+      // Determine PRACH format and pick the correct buffer pool.
+      prach_format_type format = guess_prach_format(message_info.prach_scs, message_info.nof_symbols);
+      std::cout << "Determined PRACH !!!!!!!!!!!!!!!!!!!!!!!!!!format: " << to_string(format) << std::endl;
+      prach_buffer&     buffer = is_long_preamble(format) ? prach_pool_long->get_prach_buffer()
+                                                          : prach_pool_short->get_prach_buffer();
       // Construct a PRACH buffer context and add to the repo.
       prach_buffer_context prach_ctx;
       prach_ctx.sector                = cfg.sector;
       prach_ctx.slot                  = slot;
       unsigned n                      = cfg.prach_eaxc.size();
       for(unsigned i=0; i<n; i++) prach_ctx.ports.push_back(i);
-      prach_ctx.start_symbol          = 0;
-      prach_ctx.format                = prach_format_type::B4;
+      prach_ctx.start_symbol          = message_info.symbol_point.get_symbol_index();
+      prach_ctx.format                = format;
       prach_ctx.rb_offset             = uint16_t((prach_start_re / K) / NOF_SUBCARRIERS_PER_RB);   // prach_frequency_start
       prach_ctx.nof_td_occasions      = 1;
       prach_ctx.nof_fd_occasions      = 1;   // max_nof_fd_occasions = 1?
@@ -1115,6 +1211,7 @@ int main(int argc, char** argv)
     emu_cfg.dl_compr_params = {to_compression_type(ru_cfg.dl_compr_method), ru_cfg.dl_compr_bitwidth};
     emu_cfg.ul_compr_params = {to_compression_type(ru_cfg.ul_compr_method), ru_cfg.ul_compr_bitwidth};
     emu_cfg.vlan_tag     = ru_cfg.vlan_tag;
+    emu_cfg.is_promiscuous_mode_enabled = ru_cfg.enable_promiscuous;
     if (!parse_mac_address(ru_cfg.ru_mac_address, emu_cfg.ru_mac)) {
       report_error("Invalid MAC address provided: '{}'", ru_cfg.ru_mac_address);
     }

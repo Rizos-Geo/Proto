@@ -8,6 +8,7 @@
 #include "srsran/ofh/ethernet/ethernet_frame_builder.h"
 #include "srsran/ofh/serdes/ofh_uplane_message_builder.h"
 #include "srsran/ofh/ethernet/ethernet_frame_pool.h"
+#include "srsran/ofh/serdes/ofh_message_properties.h"
 #include "srsran/ran/cyclic_prefix.h"
 #include "srsran/srslog/srslog.h"
 #include "srsran/ofh/ofh_constants.h"
@@ -136,6 +137,8 @@ struct data_flow_uplane_prach_context {
   uint8_t nof_symbols;
   /// Starting symbol of the PRACH occasion within the slot.
   uint8_t start_symbol;
+  /// PRACH filter index (derived from C-Plane).
+  filter_index_type filter_index = filter_index_type::ul_prach_preamble_short;
 };
 
 /// Open Fronthaul User-Plane uplink data flow.

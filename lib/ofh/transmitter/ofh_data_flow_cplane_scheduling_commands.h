@@ -52,6 +52,8 @@ struct data_flow_cplane_scheduling_prach_context {
   unsigned prach_nof_rb;
   /// Time offset to the start of PRACH.
   unsigned time_offset;
+  /// PRACH cyclic prefix length in reference sampling-rate samples (0 means not signaled).
+  unsigned cp_length;
 };
 
 /// Open Fronthaul Control-Plane type 1 context parameters.
