@@ -10,8 +10,10 @@ sudo ip link set macv-ru address 50:7c:6f:45:f3:07
 sudo ip link set macv-du up
 sudo ip link set macv-ru up
 sudo ip link set enp132s0 mtu 9000
+
 or better
 
+sudo ip link set enp132s0 mtu 9000
 sudo ip link add veth-du type veth peer name veth-ru
 sudo ip link set dev veth-du address 50:7c:6f:45:f3:06
 sudo ip link set dev veth-ru address 50:7c:6f:45:f3:07

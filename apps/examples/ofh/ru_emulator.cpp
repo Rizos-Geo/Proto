@@ -68,6 +68,7 @@
 #include "srsran/ofh/serdes/ofh_message_properties.h"
 #include "srsran/ofh/serdes/ofh_serdes_factories.h"
 #include "srsran/ran/cyclic_prefix.h"
+#include "srsran/ran/prach/prach_frequency_mapping.h"
 #include "srsran/ran/prach/prach_subcarrier_spacing.h"
 #include "srsran/ran/resource_block.h"
 #include "srsran/ran/slot_point.h"
@@ -80,6 +81,8 @@
 #include "fmt/chrono.h"
 #include <arpa/inet.h>
 #include <random>
+#include <fstream>
+#include <iostream>
 #include <uhd/types/time_spec.hpp>
 #ifdef DPDK_FOUND
 #include "srsran/hal/dpdk/dpdk_eal_factory.h"
@@ -338,6 +341,12 @@ static bool should_packet_be_dropped(span<const uint8_t> packet, srslog::basic_l
     return true;
   }
 
+  // Verify we have enough bytes to read ethernet type (indices 12, 13)
+  if (packet.size() < 14) {
+    logger.debug("Dropping packet too small to contain ethernet type header");
+    return true;
+  }
+
   // Verify the Ethernet type is eCPRI.
   uint16_t eth_type = (uint16_t(packet[12]) << 8u) | packet[13];
   if (eth_type != ECPRI_ETH_TYPE) {
@@ -357,6 +366,12 @@ static bool should_packet_be_dropped(span<const uint8_t> packet, srslog::basic_l
 /// \return true if passed message was decoded successfully, false otherwise.
 static bool decode_rx_message(rx_message_info& message_info, span<const uint8_t> packet, ru_emulator_config& cfg, srslog::basic_logger& logger)
 {
+  // Check minimum packet size for basic header access
+  if (packet.size() < 26) {
+    logger.warning("Packet too small for basic header parsing: {} bytes", packet.size());
+    return false;
+  }
+
   // Decode and check the filter index in the byte 26, bits 0-3.
   auto filter_index = static_cast<filter_index_type>(packet[22] & 0x0f);
   if (filter_index != filter_index_type::standard_channel_filter && !is_a_prach_message(filter_index)) {
@@ -401,6 +416,11 @@ static bool decode_rx_message(rx_message_info& message_info, span<const uint8_t>
   if( message_info.type == message_type::control_plane) {
     /// Section 1 Uplink C-Plane packet.
     if(!is_a_prach_message(message_info.filter_index)){
+      // Check packet size for Section 1 C-Plane access (up to index 35)
+      if (packet.size() < 36) {
+        logger.warning("Packet too small for Section 1 C-Plane parsing: {} bytes", packet.size());
+        return false;
+      }
       // Peek number of PRBs.
       message_info.nof_prbs = packet[33];
       // Peek start_prb.
@@ -414,6 +434,11 @@ static bool decode_rx_message(rx_message_info& message_info, span<const uint8_t>
     }
     /// Section 3 Uplink PRACH packet.
     else{
+      // Check packet size for Section 3 PRACH access (up to index 44)
+      if (packet.size() < 45) {
+        logger.warning("Packet too small for Section 3 PRACH parsing: {} bytes", packet.size());
+        return false;
+      }
       message_info.nof_prbs = packet[37];
       message_info.prb_start = ((uint16_t)packet[35]<<8 | (uint16_t)packet[36]) & 0x03ff;
       message_info.nof_symbols = packet[39] & 0xf;
@@ -467,24 +492,31 @@ static prach_format_type guess_prach_format(prach_subcarrier_spacing scs, unsign
 {
   if (scs == prach_subcarrier_spacing::kHz1_25) {
     if (nof_symbols == 1) {
-    std::cout << "Received 1-symbol PRACH with 1.25 kHz SCS. Mapping it to format 0." << std::endl;
       return prach_format_type::zero;
     }
     if (nof_symbols == 2) {
-      std::cout << "Received 2-symbol PRACH with 1.25 kHz SCS. Mapping it to format 1." << std::endl;
       return prach_format_type::one;
     }
     if (nof_symbols == 4) {
-      std::cout << "Received 4-symbol PRACH with 1.25 kHz SCS. Mapping it to format 2." << std::endl;
       return prach_format_type::two;
     }
   }
   if (scs == prach_subcarrier_spacing::kHz5) {
-    std::cout << "Received no-symbol PRACH with 5 kHz SCS. Mapping it to format 3." << std::endl;
     return prach_format_type::three;
   }
-  // Fallback to short preamble B4 (12 symbols) when mapping is unknown.
-  std::cout << "Unknown PRACH format for SCS and number of symbols " << nof_symbols << ". Fallback to B4 format." << std::endl;
+  // Handle short preambles
+  if (scs == prach_subcarrier_spacing::kHz15 || scs == prach_subcarrier_spacing::kHz30) {
+    if (nof_symbols == 12) {
+      return prach_format_type::A1; // or B1
+    }
+    if (nof_symbols == 6) {
+      return prach_format_type::A2; // or B2
+    }
+    if (nof_symbols == 2) {
+      return prach_format_type::A3; // or B3
+    }
+  }
+  // Fallback to short preamble B4 when mapping is unknown.
   return prach_format_type::B4;
 }
 /// RU emulator receives OFH traffic and replies with UL packets to a DU.
@@ -572,7 +604,7 @@ public:
     prach_cp_repo(std::make_shared<uplink_cplane_context_repository>(cfg.repo_size)),
     prach_context_repo(std::make_shared<prach_context_repository>(cfg.repo_size)),
     dl_rg_pool(create_rg_pool(cfg.upper_fake_config, logger)),
-    // prach_pool_short(create_prach_pool(cfg.upper_fake_config, false)),
+    prach_pool_short(create_prach_pool(cfg.upper_fake_config, false)),
     prach_pool_long(create_prach_pool(cfg.upper_fake_config, true)),
     ul_frame_pool(create_eth_frame_pool(cfg_.ul_data_flow_config, logger)),
     dl_cp_window_checker({cfg_.timing_params.sym_cp_dl_end, cfg_.timing_params.sym_cp_dl_start}),
@@ -709,6 +741,7 @@ public:
     // Receive and transmit per block basis.
     for (;is_app_running.load();) {
       // Wait for PHY to detect a TTI boundary.
+      logger.info("Waiting for TTI boundary...");
       upper_fake->wait_tti_boundary();
     }
   }
@@ -815,7 +848,7 @@ private:
     // Check SeqId field and update statistics for the messages received on time.
     get_window_checker(message_info).update_rx_window_statistics(message_info.symbol_point);
     update_seq_id_statistics(message_info);
-
+    
     // decode message received from the DU.
     decode_section_data(payload, message_info);
 
@@ -853,6 +886,7 @@ private:
   /// @param packet OFH packet received from the DU
   /// @param message_info Decoded packet headers, including compression header.
   void decode_section_data(span<const uint8_t> packet, const rx_message_info& message_info){
+    // DEBUG: Log all received messages
     if (message_info.direction == data_direction::downlink && message_info.type == message_type::control_plane){
       // A new slot point for downlink.
       slot_point slot = message_info.symbol_point.get_slot();
@@ -883,36 +917,69 @@ private:
       // }
     }
     else if (is_a_prach_message(message_info.filter_index)) {
+      const char* type_str =
+          (message_info.type == message_type::control_plane) ? "control_plane" : "user_plane";
       if (message_info.type != message_type::control_plane) {
+        logger.warning("PRACH message is not control_plane type, skipping (slot={}, eaxc={}, type={})",
+                       message_info.symbol_point.get_slot(),
+                       message_info.eaxc,
+                       type_str);
         return;
       }
       // A new slot for uplink PRACH.
       slot_point slot = message_info.symbol_point.get_slot();
       if (message_info.prach_scs == prach_subcarrier_spacing::invalid) {
-        logger.warning("Skipping PRACH packet with invalid SCS");
+        logger.warning("Skipping PRACH packet with invalid SCS (slot={}, eaxc={}, type={})",
+                       slot,
+                       message_info.eaxc,
+                       type_str);
         return;
       }
-      // Calculate the PRACH frequency start in RBs.
-      double total_bw_Hz        
-              = 1000 * scs_to_khz(cfg.scs) * cfg.upper_fake_config.max_nof_prb * NOF_SUBCARRIERS_PER_RB;
-      double freq_offset_Hz     
-              = (ra_scs_to_Hz(message_info.prach_scs)/2) * static_cast<double>(message_info.freq_offset);
-      double offset_to_prach_Hz = total_bw_Hz/2 + freq_offset_Hz;
-      int prach_start_re 
-              = static_cast<unsigned>(offset_to_prach_Hz / ra_scs_to_Hz(message_info.prach_scs));
-      unsigned K = (1000 * scs_to_khz(cfg.scs)) / ra_scs_to_Hz(message_info.prach_scs);
-      logger.debug("PRACH CP: slot={}, start_symbol={}, nof_symbols={}, scs={}, prach_scs={}, freq_offset={}, prach_start_re={}, K={}",
+      logger.info("PRACH packet processing (slot={}, eaxc={}, type={}, scs={}, nof_symbols={})",
+                  slot,
+                  message_info.eaxc,
+                  type_str,
+                  to_string(message_info.prach_scs),
+                  message_info.nof_symbols);
+      // Calculate PRACH frequency placement consistent with gNB (derive from freq_offset, then map to RB offset).
+      subcarrier_spacing pusch_scs = cfg.scs;
+      prach_frequency_mapping_information freq_mapping_info =
+          prach_frequency_mapping_get(message_info.prach_scs, pusch_scs);
+      unsigned K = (1000 * scs_to_khz(pusch_scs)) / ra_scs_to_Hz(message_info.prach_scs);
+      unsigned fd_occasion = 0;
+
+      double total_bw_Hz        = 1000 * scs_to_khz(pusch_scs) * cfg.nof_prb * NOF_SUBCARRIERS_PER_RB;
+      double freq_offset_Hz     = (ra_scs_to_Hz(message_info.prach_scs) / 2.0) * static_cast<double>(message_info.freq_offset);
+      double offset_to_prach_Hz = total_bw_Hz / 2.0 + freq_offset_Hz;
+      unsigned prach_start_re   = static_cast<unsigned>(offset_to_prach_Hz / ra_scs_to_Hz(message_info.prach_scs));
+
+      int rb_offset = static_cast<int>((static_cast<int>(prach_start_re) - static_cast<int>(freq_mapping_info.k_bar)) /
+                                       static_cast<int>(K * NOF_SUBCARRIERS_PER_RB)) -
+                      static_cast<int>(freq_mapping_info.nof_rb_ra * fd_occasion);
+      logger.info("PRACH CP: slot={}, eaxc= {}, start_symbol={},prb_start={}, nof_symbols={}, scs={}, prach_scs={},islong={}, "
+                  "freq_offset={}, prach_start_re={}, K={}, nof_rb_ra={}, k_bar={}, fd_occasion={}, rb_offset={}",
                    slot,
+                   message_info.eaxc,
                    message_info.symbol_point.get_symbol_index(),
+                   message_info.prb_start,
                    message_info.nof_symbols,
                    to_string(cfg.scs),
                    to_string(message_info.prach_scs),
+                   is_long_preamble(message_info.prach_scs),
                    message_info.freq_offset,
                    prach_start_re,
-                   K);
+                   K,
+                   freq_mapping_info.nof_rb_ra,
+                   freq_mapping_info.k_bar,
+                   fd_occasion,
+                   rb_offset);
       // Determine PRACH format and pick the correct buffer pool.
       prach_format_type format = guess_prach_format(message_info.prach_scs, message_info.nof_symbols);
-      std::cout << "Determined PRACH !!!!!!!!!!!!!!!!!!!!!!!!!!format: " << to_string(format) << std::endl;
+      logger.info("Determined PRACH format (slot={}, eaxc={}, type={}, format={})",
+                  slot,
+                  message_info.eaxc,
+                  type_str,
+                  to_string(format));
       prach_buffer&     buffer = is_long_preamble(format) ? prach_pool_long->get_prach_buffer()
                                                           : prach_pool_short->get_prach_buffer();
       // Construct a PRACH buffer context and add to the repo.
@@ -923,23 +990,26 @@ private:
       for(unsigned i=0; i<n; i++) prach_ctx.ports.push_back(i);
       prach_ctx.start_symbol          = message_info.symbol_point.get_symbol_index();
       prach_ctx.format                = format;
-      prach_ctx.rb_offset             = uint16_t((prach_start_re / K) / NOF_SUBCARRIERS_PER_RB);   // prach_frequency_start
+      prach_ctx.rb_offset             = uint16_t(rb_offset);   // prach_frequency_start (RBs from Point A)
       prach_ctx.nof_td_occasions      = 1;
       prach_ctx.nof_fd_occasions      = 1;   // max_nof_fd_occasions = 1?
       prach_ctx.nof_prb_ul_grid       = cfg.upper_fake_config.max_nof_prb;
       prach_ctx.pusch_scs             = to_subcarrier_spacing(slot.numerology());
-      prach_ctx.root_sequence_index   = 1;
+      // TODO: These should come from configuration, not hardcoded
+      prach_ctx.root_sequence_index   = 22; // Typically 0-837, should be configured
       prach_ctx.restricted_set        = restricted_set_config::UNRESTRICTED;
-      prach_ctx.zero_correlation_zone = 0;
+      prach_ctx.zero_correlation_zone = 15; // Should be configured based on cell parameters
       prach_ctx.start_preamble_index  = 0;
-      prach_ctx.nof_preamble_indices  = 64; 
+      prach_ctx.nof_preamble_indices  = 64; // Should match actual PRACH configuration 
 
       prach_context ctx = prach_context_repo->get(slot);
       if(ctx.empty()){
         prach_context_repo->add(prach_ctx, buffer, message_info.symbol_point.get_symbol_index(), slot);
       }
     }
-    else return;
+    else {
+      return;
+    }
   }
 
   /// Print the 1st downlink uplane packet for varification.
@@ -1020,6 +1090,17 @@ private:
 
   void update_seq_id_statistics(const rx_message_info& message_info)
   {
+    if (message_info.direction == data_direction::uplink &&
+        (message_info.type == message_type::control_plane || is_a_prach_message(message_info.filter_index))) {
+      const char* type_str =
+          (message_info.type == message_type::control_plane) ? "control_plane" : "user_plane";
+      logger.debug("SeqID update (dir=uplink, type={}, eaxc={}, seq_id={}, slot={}, symbol={})",
+                   type_str,
+                   message_info.eaxc,
+                   message_info.seq_id,
+                   message_info.symbol_point.get_slot(),
+                   message_info.symbol_point.get_symbol_index());
+    }
     get_sequence_id_checker(message_info)
         .update_statistics(message_info.eaxc, message_info.seq_id, message_info.symbol_point);
   }

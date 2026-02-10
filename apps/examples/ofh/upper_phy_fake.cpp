@@ -152,7 +152,6 @@
    void wait_tti_boundary() override
    {
      std::unique_lock<std::mutex> lock(mutex);
- 
      // Wait for TTI boundary to be raised.
      cvar_tti_boundary.wait(lock, [this]() { return (tti_boundary || quit); });
  

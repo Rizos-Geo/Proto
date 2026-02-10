@@ -88,7 +88,7 @@ void dpdk_transceiver::receive()
     std::this_thread::sleep_for(std::chrono::microseconds(1));
     return;
   }
-
+  std::cout << "alalalalalalaal" << std::endl;
   for (auto mbuf : span<::rte_mbuf*>(mbufs.data(), num_frames)) {
     ::rte_vlan_strip(mbuf);
     dpdk_rx_buffer_impl buffer(mbuf);
